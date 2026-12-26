@@ -438,14 +438,6 @@ mod tests {
         }
     }
 
-    fn output_with_stderr(code: i32, stderr: &str) -> Output {
-        Output {
-            status: ExitStatus::from_raw(code as u32),
-            stdout: Vec::new(),
-            stderr: stderr.as_bytes().to_vec(),
-        }
-    }
-
     // --- validate_schedule_args : jamais d'appel à la vraie commande shutdown ---
 
     #[test]
@@ -539,9 +531,9 @@ mod tests {
     }
 
     #[test]
-    fn command_error_no_code_returns_generic_message() {
-        let output = output_with_stderr(0, "");
-        assert!(command_error(&output).contains("échoué"));
+    fn command_error_unknown_code_returns_code_in_message() {
+        let output = output_with_code(42);
+        assert!(command_error(&output).contains("code 42"));
     }
 
     // --- parse_absolute_time ---

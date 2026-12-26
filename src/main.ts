@@ -250,18 +250,22 @@ function startCountdown(endsAt: number, action: ScheduledAction) {
   }
 }
 
+function isValidAction(value: unknown): value is ScheduledAction {
+  return value === "shutdown" || value === "restart";
+}
+
 function restorePersistedSchedule() {
   const raw = localStorage.getItem(SHUTDOWN_ENDS_AT_KEY);
   if (!raw) return;
 
-  let stored: { endsAt: number; action: ScheduledAction } | null = null;
+  let stored: { endsAt: number; action: unknown } | null = null;
   try {
     stored = JSON.parse(raw);
   } catch {
     stored = null;
   }
 
-  if (!stored || !Number.isFinite(stored.endsAt)) {
+  if (!stored || !Number.isFinite(stored.endsAt) || !isValidAction(stored.action)) {
     clearPersistedSchedule();
     return;
   }
@@ -309,14 +313,18 @@ function getRelativeDelaySeconds(): number | null {
 
 // Résout une heure "HH:MM" en délai (en secondes) jusqu'à la prochaine
 // occurrence de cette heure, en précisant si elle tombe le lendemain (l'heure
-// choisie est déjà passée aujourd'hui).
+// choisie est déjà passée aujourd'hui). Utilisé uniquement pour l'aperçu UI
+// (hint "Demain à…") : la validation et le calcul réels sont côté backend.
 export function resolveAbsoluteTarget(
   value: string,
 ): { seconds: number; isTomorrow: boolean } | null {
-  const [hoursStr, minutesStr] = value.split(":");
-  const hours = Number(hoursStr);
-  const minutes = Number(minutesStr);
+  const parts = value.split(":");
+  if (parts.length !== 2) return null;
+
+  const hours = Number(parts[0]);
+  const minutes = Number(parts[1]);
   if (!Number.isFinite(hours) || !Number.isFinite(minutes)) return null;
+  if (hours < 0 || hours > 23 || minutes < 0 || minutes > 59) return null;
 
   const target = new Date();
   target.setSeconds(0, 0);
@@ -452,7 +460,7 @@ interface TrayScheduleResult {
   success: boolean;
   message: string;
   seconds: number | null;
-  action: ScheduledAction;
+  action: string;
 }
 
 // Déclenchée par un clic sur "Maintenant" / "Dans X minutes" dans le menu du
@@ -465,6 +473,11 @@ function handleTrayScheduleResult({ success, message, seconds, action }: TraySch
     // OS, un échec déclenché depuis le tray serait totalement invisible et
     // l'utilisateur croirait à tort que l'action a eu lieu.
     void notify("ShutdownPro — erreur", message);
+    return;
+  }
+
+  if (!isValidAction(action)) {
+    setStatus("Erreur : action invalide reçue du system tray.", true);
     return;
   }
 
