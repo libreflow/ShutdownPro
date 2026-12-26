@@ -10,7 +10,7 @@ on:
 # Uniquement Windows : c'est la seule cible réelle de l'app (voir README —
 # `shutdown` n'est appelé que sous cfg(target_os = "windows")).
 #
-#Toutes les actions sont épinglées par SHA de commit (et non par tag mutable)
+# Toutes les actions sont épinglées par SHA de commit (et non par tag mutable)
 # pour se prémunir contre une compromission de la supply chain (DevSecOps ANSSI).
 jobs:
   frontend:
@@ -44,6 +44,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
+          toolchain: stable
           components: rustfmt, clippy
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -80,6 +81,8 @@ jobs:
         run: npm audit --audit-level=moderate
 
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -115,6 +118,8 @@ jobs:
         run: npm ci
 
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
