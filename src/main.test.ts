@@ -82,4 +82,36 @@ describe("resolveAbsoluteTarget", () => {
   it("returns null for an empty string", () => {
     expect(resolveAbsoluteTarget("")).toBeNull();
   });
+
+  it("returns null for hours over 23", () => {
+    expect(resolveAbsoluteTarget("24:00")).toBeNull();
+    expect(resolveAbsoluteTarget("25:30")).toBeNull();
+  });
+
+  it("returns null for negative hours", () => {
+    expect(resolveAbsoluteTarget("-1:30")).toBeNull();
+  });
+
+  it("returns null for minutes over 59", () => {
+    expect(resolveAbsoluteTarget("12:60")).toBeNull();
+    expect(resolveAbsoluteTarget("12:99")).toBeNull();
+  });
+
+  it("returns null for negative minutes", () => {
+    expect(resolveAbsoluteTarget("12:-5")).toBeNull();
+  });
+
+  it("returns null for missing colon", () => {
+    expect(resolveAbsoluteTarget("1430")).toBeNull();
+  });
+
+  it("returns null for extra parts", () => {
+    expect(resolveAbsoluteTarget("14:30:00")).toBeNull();
+  });
+
+  it("accepts valid edge cases", () => {
+    vi.setSystemTime(new Date(2026, 0, 15, 10, 0, 0));
+    expect(resolveAbsoluteTarget("00:00")).not.toBeNull();
+    expect(resolveAbsoluteTarget("23:59")).not.toBeNull();
+  });
 });

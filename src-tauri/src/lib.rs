@@ -12,6 +12,14 @@ const CREATE_NO_WINDOW: u32 = 0x08000000;
 #[cfg(target_os = "windows")]
 const ERROR_NO_SHUTDOWN_IN_PROGRESS: i32 = 1116;
 
+/// Code retourné par `shutdown` sous Windows quand les privilèges sont insuffisants.
+#[cfg(target_os = "windows")]
+const ERROR_ACCESS_DENIED: i32 = 1;
+
+/// Code retourné par `shutdown` sous Windows quand un paramètre est invalide.
+#[cfg(target_os = "windows")]
+const ERROR_INVALID_PARAMETER: i32 = 87;
+
 #[cfg(target_os = "windows")]
 fn run_shutdown_command(args: &[&str]) -> Result<Output, String> {
     use std::os::windows::process::CommandExt;
@@ -74,20 +82,74 @@ fn schedule_shutdown(seconds: u32, action: String) -> Result<(), String> {
     }
 }
 
-/// Construit un message d'erreur à partir de la sortie de `shutdown`, avec un
-/// message de repli si la commande a échoué sans rien écrire sur stderr.
-fn command_error(output: &Output) -> String {
-    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-    if !stderr.is_empty() {
-        // stderr provient de l'outil système (généralement en anglais) :
-        // on l'encadre d'un libellé français pour rester cohérent avec
-        // le reste de l'interface.
-        return format!("La commande shutdown a échoué : {stderr}");
+/// Valide une chaîne "HH:MM" et calcule le nombre de secondes jusqu'à la
+/// prochaine occurrence de cette heure. Logique pure et testable.
+/// Retourne le délai en secondes et un booléen indiquant si la cible est demain.
+fn parse_absolute_time(value: &str) -> Result<(u32, bool), String> {
+    let parts: Vec<&str> = value.split(':').collect();
+    if parts.len() != 2 {
+        return Err("Format d'heure invalide (attendu : HH:MM).".into());
     }
 
+    let hours: u32 = parts[0]
+        .parse()
+        .map_err(|_| "Heure invalide.".to_string())?;
+    let minutes: u32 = parts[1]
+        .parse()
+        .map_err(|_| "Minutes invalides.".to_string())?;
+
+    if hours > 23 {
+        return Err("L'heure doit être comprise entre 00 et 23.".into());
+    }
+    if minutes > 59 {
+        return Err("Les minutes doivent être comprises entre 00 et 59.".into());
+    }
+
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|_| "Erreur système de temps.".to_string())?;
+    let now_secs = now.as_secs();
+
+    // Secondes écoulées depuis minuit aujourd'hui (u64 pour cohérence avec as_secs)
+    let secs_since_midnight = now_secs % 86400;
+    let target_secs = u64::from(hours) * 3600 + u64::from(minutes) * 60;
+
+    let (delay, is_tomorrow) = if target_secs > secs_since_midnight {
+        (target_secs - secs_since_midnight, false)
+    } else {
+        (86400 - secs_since_midnight + target_secs, true)
+    };
+
+    if delay == 0 || delay > u64::from(MAX_DELAY_SECONDS) {
+        return Err("Le délai calculé est invalide.".into());
+    }
+
+    Ok((delay as u32, is_tomorrow))
+}
+
+/// Programme l'extinction ou le redémarrage à une heure fixe (format "HH:MM").
+/// Le calcul du délai est effectué côté backend pour garantir la cohérence
+/// et la validation (V1.5.1). `action` vaut `"shutdown"` ou `"restart"`.
+#[tauri::command]
+fn schedule_shutdown_at(time: String, action: String) -> Result<u32, String> {
+    let (seconds, _is_tomorrow) = parse_absolute_time(&time)?;
+    schedule_shutdown(seconds, action)?;
+    Ok(seconds)
+}
+
+/// Construit un message d'erreur à partir de la sortie de `shutdown`.
+/// Les codes d'erreur Windows connus sont mappés vers des messages génériques
+/// en français pour ne pas exposer d'informations système sensibles (V17.1.1).
+fn command_error(output: &Output) -> String {
     match output.status.code() {
-        Some(code) => format!("La commande shutdown a échoué (code de sortie : {code})."),
-        None => "La commande shutdown a échoué.".to_string(),
+        #[cfg(target_os = "windows")]
+        Some(ERROR_ACCESS_DENIED) => {
+            "Privilèges insuffisants : relancez ShutdownPro en administrateur.".to_string()
+        }
+        #[cfg(target_os = "windows")]
+        Some(ERROR_INVALID_PARAMETER) => "Paramètre invalide pour la commande système.".to_string(),
+        Some(code) => format!("La commande système a échoué (code {code})."),
+        None => "La commande système a échoué.".to_string(),
     }
 }
 
@@ -219,7 +281,11 @@ pub fn run() {
                 .build(),
         )
         .plugin(tauri_plugin_notification::init())
-        .invoke_handler(tauri::generate_handler![schedule_shutdown, cancel_shutdown])
+        .invoke_handler(tauri::generate_handler![
+            schedule_shutdown,
+            schedule_shutdown_at,
+            cancel_shutdown
+        ])
         .setup(|app| {
             let show_item =
                 MenuItem::with_id(app, "show", "Afficher ShutdownPro", true, None::<&str>)?;
@@ -372,14 +438,6 @@ mod tests {
         }
     }
 
-    fn output_with_stderr(code: i32, stderr: &str) -> Output {
-        Output {
-            status: ExitStatus::from_raw(code as u32),
-            stdout: Vec::new(),
-            stderr: stderr.as_bytes().to_vec(),
-        }
-    }
-
     // --- validate_schedule_args : jamais d'appel à la vraie commande shutdown ---
 
     #[test]
@@ -444,28 +502,101 @@ mod tests {
     // --- command_error ---
 
     #[test]
-    fn command_error_prefers_stderr() {
-        let output = output_with_stderr(1, "  accès refusé  \n");
+    #[cfg(target_os = "windows")]
+    fn command_error_maps_access_denied_to_french_message() {
+        let output = output_with_code(ERROR_ACCESS_DENIED);
         assert_eq!(
             command_error(&output),
-            "La commande shutdown a échoué : accès refusé"
+            "Privilèges insuffisants : relancez ShutdownPro en administrateur."
         );
     }
 
     #[test]
-    fn command_error_falls_back_to_exit_code() {
+    #[cfg(target_os = "windows")]
+    fn command_error_maps_invalid_parameter_to_french_message() {
+        let output = output_with_code(ERROR_INVALID_PARAMETER);
+        assert_eq!(
+            command_error(&output),
+            "Paramètre invalide pour la commande système."
+        );
+    }
+
+    #[test]
+    fn command_error_generic_code_returns_code() {
         let output = output_with_code(5);
         assert_eq!(
             command_error(&output),
-            "La commande shutdown a échoué (code de sortie : 5)."
+            "La commande système a échoué (code 5)."
         );
     }
 
     #[test]
-    fn command_error_falls_back_to_generic_message_on_empty_stderr() {
-        let output = output_with_stderr(0, "");
-        // status.success() ne fait pas partie de command_error : on vérifie
-        // juste la branche "code présent, stderr vide".
-        assert!(command_error(&output).contains("code de sortie"));
+    fn command_error_unknown_code_returns_code_in_message() {
+        let output = output_with_code(42);
+        assert!(command_error(&output).contains("code 42"));
+    }
+
+    // --- parse_absolute_time ---
+
+    #[test]
+    fn parse_absolute_time_rejects_missing_colon() {
+        let err = parse_absolute_time("1430").unwrap_err();
+        assert!(err.contains("Format d'heure invalide"));
+    }
+
+    #[test]
+    fn parse_absolute_time_rejects_extra_parts() {
+        let err = parse_absolute_time("14:30:00").unwrap_err();
+        assert!(err.contains("Format d'heure invalide"));
+    }
+
+    #[test]
+    fn parse_absolute_time_rejects_invalid_hours() {
+        let err = parse_absolute_time("ab:cd").unwrap_err();
+        assert!(err.contains("Heure invalide") || err.contains("Minutes invalides"));
+    }
+
+    #[test]
+    fn parse_absolute_time_rejects_hours_over_23() {
+        let err = parse_absolute_time("24:00").unwrap_err();
+        assert!(err.contains("entre 00 et 23"));
+    }
+
+    #[test]
+    fn parse_absolute_time_rejects_minutes_over_59() {
+        let err = parse_absolute_time("12:60").unwrap_err();
+        assert!(err.contains("entre 00 et 59"));
+    }
+
+    #[test]
+    fn parse_absolute_time_accepts_valid_morning_time() {
+        // Le résultat dépend de l'heure actuelle, on vérifie juste que ça ne panic pas
+        // et que le délai est dans une plage raisonnable.
+        let result = parse_absolute_time("09:00");
+        assert!(result.is_ok());
+        let (seconds, _) = result.unwrap();
+        assert!(seconds > 0 && seconds <= MAX_DELAY_SECONDS);
+    }
+
+    #[test]
+    fn parse_absolute_time_accepts_valid_evening_time() {
+        let result = parse_absolute_time("23:59");
+        assert!(result.is_ok());
+        let (seconds, _) = result.unwrap();
+        assert!(seconds > 0 && seconds <= MAX_DELAY_SECONDS);
+    }
+
+    #[test]
+    fn parse_absolute_time_accepts_midnight() {
+        let result = parse_absolute_time("00:00");
+        assert!(result.is_ok());
+        let (seconds, _) = result.unwrap();
+        assert!(seconds > 0 && seconds <= MAX_DELAY_SECONDS);
+    }
+
+    #[test]
+    fn parse_absolute_time_rejects_empty_string() {
+        let err = parse_absolute_time("").unwrap_err();
+        assert!(err.contains("Format d'heure invalide"));
     }
 }
