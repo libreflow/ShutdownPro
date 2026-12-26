@@ -110,9 +110,9 @@ fn parse_absolute_time(value: &str) -> Result<(u32, bool), String> {
         .map_err(|_| "Erreur système de temps.".to_string())?;
     let now_secs = now.as_secs();
 
-    // Secondes écoulées depuis minuit aujourd'hui
+    // Secondes écoulées depuis minuit aujourd'hui (u64 pour cohérence avec as_secs)
     let secs_since_midnight = now_secs % 86400;
-    let target_secs = hours * 3600 + minutes * 60;
+    let target_secs = u64::from(hours) * 3600 + u64::from(minutes) * 60;
 
     let (delay, is_tomorrow) = if target_secs > secs_since_midnight {
         (target_secs - secs_since_midnight, false)
@@ -120,7 +120,7 @@ fn parse_absolute_time(value: &str) -> Result<(u32, bool), String> {
         (86400 - secs_since_midnight + target_secs, true)
     };
 
-    if delay == 0 || delay > MAX_DELAY_SECONDS {
+    if delay == 0 || delay > u64::from(MAX_DELAY_SECONDS) {
         return Err("Le délai calculé est invalide.".into());
     }
 
