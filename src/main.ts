@@ -339,27 +339,6 @@ function previewTimeHint() {
   setTimeInputHint(resolved?.isTomorrow ? `Demain à ${value}` : "");
 }
 
-function getAbsoluteDelaySeconds(): number | null {
-  const value = els.timeInput?.value;
-  if (!value) {
-    setTimeInputHint("Choisissez une heure.", true);
-    return null;
-  }
-
-  const resolved = resolveAbsoluteTarget(value);
-  if (!resolved) {
-    setTimeInputHint("Heure invalide.", true);
-    return null;
-  }
-
-  setTimeInputHint(resolved.isTomorrow ? `Demain à ${value}` : "");
-  return resolved.seconds;
-}
-
-function getSelectedDelaySeconds(): number | null {
-  return state.selectedMode === "absolute" ? getAbsoluteDelaySeconds() : getRelativeDelaySeconds();
-}
-
 async function ensureNotificationPermission(): Promise<boolean> {
   try {
     if (await isPermissionGranted()) return true;
@@ -405,12 +384,32 @@ async function handleAutostartToggle() {
 }
 
 async function handleStart() {
-  const seconds = getSelectedDelaySeconds();
-  if (seconds === null) return;
-
   if (els.startBtn) els.startBtn.disabled = true;
   try {
-    await invoke("schedule_shutdown", { seconds, action: state.selectedAction });
+    let seconds: number;
+
+    if (state.selectedMode === "absolute") {
+      const timeValue = els.timeInput?.value;
+      if (!timeValue) {
+        setTimeInputHint("Choisissez une heure.", true);
+        if (els.startBtn) els.startBtn.disabled = false;
+        return;
+      }
+      // Le backend calcule et valide le délai à partir de l'heure saisie (V1.5.1).
+      seconds = await invoke<number>("schedule_shutdown_at", {
+        time: timeValue,
+        action: state.selectedAction,
+      });
+    } else {
+      const relativeSeconds = getRelativeDelaySeconds();
+      if (relativeSeconds === null) {
+        if (els.startBtn) els.startBtn.disabled = false;
+        return;
+      }
+      seconds = relativeSeconds;
+      await invoke("schedule_shutdown", { seconds, action: state.selectedAction });
+    }
+
     const endsAt = persistScheduleEnd(seconds, state.selectedAction);
     setScheduledUiState(true);
     startCountdown(endsAt, state.selectedAction);
